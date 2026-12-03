@@ -28,7 +28,11 @@
   window.SupabaseBackend = {
     mode: 'supabase',
     async init() {
-      const { createClient } = await import('https://esm.sh/@supabase/supabase-js@2');
+      // Supabase の部品は同じサイト内の supabase.js から読む（外部サイトより速く、2回目以降はスマホに保存される）
+      if (!window.supabase?.createClient) {
+        await new Promise((ok) => { const s = document.createElement('script'); s.src = 'supabase.js?v=2.120.0'; s.onload = ok; s.onerror = ok; document.head.appendChild(s); });
+      }
+      const { createClient } = window.supabase?.createClient ? window.supabase : await import('https://esm.sh/@supabase/supabase-js@2');
       sb = createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, { auth: { persistSession: true, storageKey: 'genba-navi-auth' }, db: { schema: cfg.dbSchema || 'genba' } });
       const { data } = await sb.auth.getSession();
       if (data.session) { try { await loadMe(data.session.user.id); } catch (e) { me = null; } }
@@ -98,6 +102,11 @@
     async withdrawInquiry(id) { chk(await sb.rpc('withdraw_inquiry', { p_id: id })); },
     async setInquiryFlags(id, { hidden = null, must_read = null, reason = null }) {
       chk(await sb.rpc('set_inquiry_flags', { p_id: id, p_hidden: hidden, p_must_read: must_read, p_reason: reason }));
+    },
+    async deleteInquiry(id) {
+      const paths = chk(await sb.rpc('admin_delete_inquiry', { p_id: id })) || [];
+      const list = paths.map((p) => (typeof p === 'string' ? p : Object.values(p)[0])).filter(Boolean);
+      if (list.length) await sb.storage.from(PHOTO_BUCKET).remove(list);   // 写真ファイルの削除（失敗しても質問は消えている）
     },
     async resetPassword(user_id, password) { chk(await sb.rpc('admin_reset_password', { p_user_id: user_id, p_password: password })); },
     async changePassword(current, next) {

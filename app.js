@@ -57,16 +57,22 @@ function ask(title, body = '', ok = '実行する', danger = false) {
   });
 }
 async function run(fn, okMsg) {
-  try { const r = await fn(); if (okMsg) toast(okMsg); return r ?? true; }
+  try { const r = await fn(); dirty = true; if (okMsg) toast(okMsg); return r ?? true; }
   catch (e) { console.error(e); toast(e.message || '処理に失敗しました', 'ng'); return undefined; }
 }
 const guard = (ok) => { if (!ok) view().innerHTML = '<div class="card"><p class="ng-text">この画面を表示する権限がありません。</p></div>'; return ok; };
 
 // ---------- データ ----------
+// 読み込んだデータは少しの間使い回す（画面を切り替えるたびに全部を取りに行かない）
+let loadedAt = 0, dirty = true;
+const CACHE_MS = 60 * 1000;
+const needReload = () => dirty || Date.now() - loadedAt > CACHE_MS;
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - loadedAt > 15000) dirty = true; });
 async function reload() {
   const [cats, users, inq, ans, reads, atts, votes, fb] = await Promise.all([API.listCategories(), API.listUsers(), API.listInquiries(), API.listAnswers(), API.listReads(),
     API.listAttachments(), API.listVotes(), API.listFeedback()]);
   Object.assign(S, { cats, users, inq, ans, reads, atts, votes, fb });
+  loadedAt = Date.now(); dirty = false;
 }
 const voteN = (qid) => S.votes.filter((v) => v.inquiry_id === qid).length;
 const fbOf = (a) => S.fb.filter((f) => f.answer_id === a.id);
@@ -141,8 +147,9 @@ async function render() {
   let [, name, param] = (location.hash || '#/home').split('/');
   if (ME.must_change_pw && name !== 'password') { name = 'password'; param = 'force'; }
   renderNav(name || 'home');
-  view().innerHTML = '<div class="loading">読み込み中…</div>';
-  try { await reload(); renderNav(name || 'home'); await (routes[name] || routes.home)(param); }
+  const fresh = !needReload();
+  if (!fresh) view().innerHTML = '<div class="loading">読み込み中…</div>';
+  try { if (!fresh) await reload(); renderNav(name || 'home'); await (routes[name] || routes.home)(param); }
   catch (e) { console.error(e); view().innerHTML = `<div class="card"><p class="ng-text">⚠ 読み込みに失敗しました：${h(e.message)}</p><button class="btn" onclick="render()">再読み込み</button></div>`; }
   window.scrollTo(0, 0);
 }
@@ -154,6 +161,8 @@ function renderNav(active) {
   const unread = unreadCount();
   $('#nav').innerHTML = items.map(([k, l]) => `<a href="#/${k}" class="${cur === k ? 'on' : ''}" ${cur === k ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg><span>${l}${k === 'qa' && unread ? ` <b class="dot">${unread}</b>` : ''}</span></a>`).join('');
   $('#nav').hidden = false;
+  // 今いるタブをもう一度押したら、最新に読み直す
+  $$('#nav a').forEach((l) => l.onclick = () => { if (l.classList.contains('on')) { dirty = true; if (location.hash === l.getAttribute('href')) { render(); return false; } } });
   $('#who').innerHTML = `${h(ME.name)} ${badge(ROLE[ME.role], 'role')} <button class="linkbtn" id="logout">ログアウト</button>`;
   $('#logout').onclick = async () => { if (await ask('ログアウトしますか？', '', 'ログアウト')) { await API.logout(); ME = null; location.hash = ''; render(); } };
 }
@@ -165,6 +174,7 @@ const isPending = (u) => !u.active && (!u.updated_at || u.updated_at === u.creat
 // ---------- ログイン・新規登録 ----------
 const ID_RULE = '半角英数字・_（アンダーバー）・-（ハイフン）で3〜20文字';
 function renderLogin(mode = 'login') {
+  dirty = true; Object.keys(S).forEach((k) => delete S[k]);   // 前の人のデータを残さない
   $('#nav').hidden = true; $('#who').innerHTML = '';
   const demo = API.mode === 'demo';
   if (mode === 'signup') {
@@ -335,7 +345,8 @@ routes.q = async (id) => {
       ${canEditQ ? '<button class="btn sm" id="editq">✏️ 質問を修正</button>' : ''}
       ${isOwner && q.status === 'open' ? '<button class="btn sm" id="withdraw">取り消す</button>' : ''}
       ${isStaff() ? `<button class="btn sm" id="hide">${q.hidden ? '👁 表示に戻す' : '🙈 非表示にする'}</button>` : ''}
-      ${isStaff() && vis ? `<button class="btn sm" id="must">${q.must_read ? '📌 必読を外す' : '📌 全員必読にする'}</button>` : ''}</div>
+      ${isStaff() && vis ? `<button class="btn sm" id="must">${q.must_read ? '📌 必読を外す' : '📌 全員必読にする'}</button>` : ''}
+      ${isAdmin() ? '<button class="btn sm del" id="delq">🗑 削除</button>' : ''}</div>
       <form id="eqf" class="mt" hidden><label class="lbl">工程<select name="cat">${S.cats.map((c) => `<option value="${c.id}" ${c.id === q.category_id ? 'selected' : ''}>${h(c.name)}</option>`).join('')}</select></label>
         <label class="lbl">質問内容<textarea name="body" rows="5">${h(q.body)}</textarea></label>
         ${isStaff() && !isOwner ? '<p class="small muted">社外秘の内容を消す・分かりやすく直すなどに使ってください。修正前の文は操作履歴に残ります。</p>' : ''}
@@ -379,6 +390,11 @@ routes.q = async (id) => {
     const r = await askText('非表示にする', '理由（必須・質問者にも表示されます）', '非表示にする', '例：製品名が入っているため、修正してから戻します');
     if (r === null) return;
     if (await run(() => API.setInquiryFlags(q.id, { hidden: true, reason: r }), '非表示にしました')) render();
+  };
+  if ($('#delq')) $('#delq').onclick = async () => {
+    const n = S.ans.filter((x) => x.inquiry_id === q.id).length;
+    if (!(await ask('この質問を完全に削除しますか？', `「${h(q.body.slice(0, 40))}${q.body.length > 40 ? '…' : ''}」<br>${n ? `回答（${n}件）・` : ''}写真・既読の記録もまとめて消えます。<b>元に戻せません。</b><br><span class="small">見えなくするだけなら「非表示にする」を使ってください。</span>`, '削除する', true))) return;
+    if (await run(() => API.deleteInquiry(q.id), '削除しました')) go('/qa');
   };
   if ($('#must')) $('#must').onclick = async () => {
     const on = !q.must_read;
