@@ -79,7 +79,7 @@ const fbOf = (a) => S.fb.filter((f) => f.answer_id === a.id);
 const photosOf = (qid, aid = null) => S.atts.filter((t) => t.inquiry_id === qid && (t.answer_id ?? null) === aid);
 
 // ---------- 写真 ----------
-const MAX_PHOTOS = 3;
+const MAX_PHOTOS = 10;
 // スマホの写真を長辺1280pxのJPEGに縮小（位置情報などの撮影情報は消える）
 function compressImage(file) {
   return new Promise((resolve, reject) => {
@@ -100,13 +100,13 @@ function photoPicker(el, existing = []) {
   const items = existing.map((x) => ({ ...x }));
   const draw = () => {
     el.innerHTML = `<div class="thumbs">${items.map((p, i) => `<div class="thumb"><img src="${h(p.url)}" alt="添付写真${i + 1}"><button type="button" class="rm" data-i="${i}" aria-label="写真${i + 1}を外す">×</button></div>`).join('')}</div>
-      ${items.length < MAX_PHOTOS ? `<label class="btn photo-add">📷 写真を追加（あと${MAX_PHOTOS - items.length}枚）<input type="file" accept="image/*" multiple hidden></label>` : '<p class="small muted">写真は3枚までです</p>'}
+      ${items.length < MAX_PHOTOS ? `<label class="btn photo-add">📷 写真を追加（あと${MAX_PHOTOS - items.length}枚）<input type="file" accept="image/*" multiple hidden></label>` : '<p class="small muted">写真は${MAX_PHOTOS}枚までです</p>'}
       <p class="small muted">製品名・ロット番号・書類・人の顔が写らないようにしてください。</p>`;
     $$('.rm', el).forEach((b) => b.onclick = () => { const [x] = items.splice(Number(b.dataset.i), 1); if (x.blob) URL.revokeObjectURL(x.url); draw(); });
     const inp = $('input[type=file]', el);
     if (inp) inp.onchange = async () => {
       const files = [...inp.files].slice(0, MAX_PHOTOS - items.length);
-      if (inp.files.length > files.length) toast('写真は3枚までです', 'ng');
+      if (inp.files.length > files.length) toast(`写真は${MAX_PHOTOS}枚までです`, 'ng');
       for (const f of files) { try { const blob = await compressImage(f); items.push({ blob, url: URL.createObjectURL(blob) }); } catch (e) { toast(e.message, 'ng'); } }
       draw();
     };
@@ -261,7 +261,7 @@ routes.qa = async () => {
   const draw = () => {
     const kw = qaState.q.trim().toLowerCase();
     let list = S.inq;
-    if (qaState.tab === 'all') list = list.filter((q) => publicAns(q));
+    if (qaState.tab === 'all') list = list.filter((q) => publicAns(q) || (q.status === 'open' && !q.hidden));   // 回答済み＋回答待ち（みんなに見えるもの全部）
     if (qaState.tab === 'unread') list = unreadForMe();
     if (qaState.tab === 'mine') list = list.filter((q) => q.user_id === ME.id);
     if (qaState.tab === 'open') list = list.filter((q) => q.status === 'open' && !q.hidden);
@@ -269,7 +269,7 @@ routes.qa = async () => {
     if (qaState.tab === 'unclear') list = list.filter((q) => publicAns(q) && fbOf(publicAns(q)).length);
     if (qaState.cat) list = list.filter((q) => q.category_id === qaState.cat);
     if (kw) list = list.filter((q) => (q.body + ' ' + (latestAns(q.id)?.body || '') + ' ' + cName(q.category_id)).toLowerCase().includes(kw));
-    list = [...list].sort((a, b) => qaState.tab === 'open' ? voteN(b.id) - voteN(a.id) || new Date(a.created_at) - new Date(b.created_at) : new Date(b.updated_at) - new Date(a.updated_at));
+    list = [...list].sort((a, b) => qaState.tab === 'all' ? (!!publicAns(b) - !!publicAns(a)) || new Date(b.updated_at) - new Date(a.updated_at) : qaState.tab === 'open' ? voteN(b.id) - voteN(a.id) || new Date(a.created_at) - new Date(b.created_at) : new Date(b.updated_at) - new Date(a.updated_at));
     $('#ql').innerHTML = list.length ? list.map((q) => qItem(q)).join('') : '<p class="muted">該当する質問はありません</p>';
   };
   view().innerHTML = `<div class="head"><h2>Q&A</h2><span class="row-btns"><a class="btn" href="#/chorei">📋 朝礼用</a><a class="btn primary" href="#/new">＋ 質問</a></span></div>

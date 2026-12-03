@@ -148,7 +148,7 @@
       const q = db.inquiries.find((x) => x.id === inquiry_id); if (!q) throw new Error('質問が見つかりません');
       if (answer_id == null ? !(q.user_id === meId || isStaff()) : !isStaff()) throw new Error('権限がありません');
       const count = () => db.attachments.filter((t) => t.inquiry_id === inquiry_id && (t.answer_id ?? null) === (answer_id ?? null)).length;
-      if (count() + blobs.length + keepPaths.length > 3) throw new Error('写真は3枚までです');
+      if (count() + blobs.length + keepPaths.length > 10) throw new Error('写真は10枚までです');
       const backup = clone(db);
       try {
         for (const path of keepPaths) ins('attachments', { id: nid('attachments'), inquiry_id, answer_id: answer_id ?? null, path, created_by: meId, created_at: iso() });
@@ -195,6 +195,15 @@
       if (hidden !== null) { p.hidden = hidden; p.hidden_reason = hidden ? String(reason).trim() : null; }
       if (must_read !== null) p.must_read = must_read;
       upd('inquiries', q, p); save();
+    },
+    async deleteInquiry(id) {
+      needAdmin(); const q = db.inquiries.find((x) => x.id === id); if (!q) throw new Error('質問が見つかりません');
+      const aids = db.answers.filter((a) => a.inquiry_id === id).map((a) => a.id);
+      const rm = (t, f) => { db[t].filter(f).forEach((r) => audit(t, r.id ?? r.answer_id ?? r.inquiry_id, 'DELETE', r, null)); db[t] = db[t].filter((r) => !f(r)); };
+      rm('reads', (r) => aids.includes(r.answer_id)); rm('feedback', (r) => aids.includes(r.answer_id));
+      rm('attachments', (t) => t.inquiry_id === id); rm('answers', (a) => a.inquiry_id === id);
+      rm('votes', (v) => v.inquiry_id === id); rm('inquiries', (x) => x.id === id);
+      save();
     },
     // パスワード
     async resetPassword(user_id, password) {
