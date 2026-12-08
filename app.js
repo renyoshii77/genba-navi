@@ -70,8 +70,11 @@ const CACHE_MS = 60 * 1000;
 const needReload = () => dirty || Date.now() - loadedAt > CACHE_MS;
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - loadedAt > 15000) dirty = true; });
 async function reload() {
-  const [cats, users, inq, ans, reads, atts, votes, fb, fbm] = await Promise.all([API.listCategories(), API.listUsers(), API.listInquiries(), API.listAnswers(), API.listReads(),
-    API.listAttachments(), API.listVotes(), API.listFeedback(), API.listFeedbackMessages()]);
+  if (typeof API.listFeedbackMessages !== 'function') throw new Error('backend-supabase.js が古いままです。GitHubのファイルを差し替えてください');
+  const timeout = new Promise((_, ng) => setTimeout(() => ng(new Error('通信に時間がかかっています。電波を確認して再読み込みしてください')), 20000));
+  const [cats, users, inq, ans, reads, atts, votes, fb, fbm] = await Promise.race([timeout, Promise.all([API.listCategories(), API.listUsers(), API.listInquiries(), API.listAnswers(), API.listReads(),
+    API.listAttachments(), API.listVotes(), API.listFeedback(),
+    API.listFeedbackMessages().catch((e) => { throw new Error('「まだよくわからない」の返信用の表が読めません。SQLの 07_feedback_reply.sql の実行と、Exposed tables の genba.feedback_messages のチェックを確認してください（' + e.message + '）'); })])]);
   Object.assign(S, { cats, users, inq, ans, reads, atts, votes, fb, fbm });
   loadedAt = Date.now(); dirty = false;
 }
