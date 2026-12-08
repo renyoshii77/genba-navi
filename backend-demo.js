@@ -44,7 +44,7 @@
 
   let db; let meId = null;
   try { db = JSON.parse(ls.get(KEY)) || seed(); } catch (e) { db = seed(); }
-  ['attachments', 'votes', 'feedback'].forEach((k) => { db[k] = db[k] || []; });
+  ['attachments', 'votes', 'feedback', 'fbmsgs'].forEach((k) => { db[k] = db[k] || []; });
   db.inquiries.forEach((q) => { q.hidden = !!q.hidden; q.must_read = !!q.must_read; q.hidden_reason = q.hidden_reason || null; });
   db.users.forEach((u) => { u.must_change_pw = !!u.must_change_pw; });
   const save = () => {
@@ -176,6 +176,17 @@
       if (db.feedback.some((f) => f.user_id === meId && f.answer_id === answer_id)) throw new Error('この回答には送信済みです');
       ins('feedback', { id: nid('feedback'), answer_id, user_id: meId, comment: String(comment || '').trim() || null, created_at: iso() }); save();
     },
+    // 「まだよくわからない」のやりとり
+    async listFeedbackMessages() {
+      needLogin(); const mine = new Set(db.feedback.filter((f) => f.user_id === meId).map((f) => f.id));
+      return clone(db.fbmsgs.filter((m) => isStaff() || mine.has(m.feedback_id)));
+    },
+    async sendFeedbackMessage(feedback_id, body) {
+      needLogin(); const f = db.feedback.find((x) => x.id === feedback_id); if (!f) throw new Error('見つかりません');
+      if (!isStaff() && f.user_id !== meId) throw new Error('権限がありません');
+      if (!String(body || '').trim()) throw new Error('内容を入力してください');
+      ins('fbmsgs', { id: nid('fbmsgs'), feedback_id, author_id: meId, body: String(body).trim(), created_at: iso() }); save();
+    },
     // 質問の修正・取り消し・非表示・必読
     async editInquiry(id, body, category_id) {
       needLogin(); const q = db.inquiries.find((x) => x.id === id); if (!q) throw new Error('質問が見つかりません');
@@ -200,6 +211,8 @@
       needAdmin(); const q = db.inquiries.find((x) => x.id === id); if (!q) throw new Error('質問が見つかりません');
       const aids = db.answers.filter((a) => a.inquiry_id === id).map((a) => a.id);
       const rm = (t, f) => { db[t].filter(f).forEach((r) => audit(t, r.id ?? r.answer_id ?? r.inquiry_id, 'DELETE', r, null)); db[t] = db[t].filter((r) => !f(r)); };
+      const fids = db.feedback.filter((f) => aids.includes(f.answer_id)).map((f) => f.id);
+      rm('fbmsgs', (m) => fids.includes(m.feedback_id));
       rm('reads', (r) => aids.includes(r.answer_id)); rm('feedback', (r) => aids.includes(r.answer_id));
       rm('attachments', (t) => t.inquiry_id === id); rm('answers', (a) => a.inquiry_id === id);
       rm('votes', (v) => v.inquiry_id === id); rm('inquiries', (x) => x.id === id);

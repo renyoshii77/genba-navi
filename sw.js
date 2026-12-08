@@ -1,5 +1,5 @@
 // 現場教育ナビ Service Worker：画面ファイルのみキャッシュ（データは常にサーバーから取得）
-const CACHE = 'genba-navi-qa-v6';
+const CACHE = 'genba-navi-qa-v7';
 const FILES = ['./', './index.html', './supabase.js?v=2.120.0', './app.js', './backend-demo.js', './backend-supabase.js', './config.js', './manifest.webmanifest', './icon.svg', './icon-192.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });

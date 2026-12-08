@@ -19,7 +19,8 @@ const fdt = (s) => { const d = new Date(s); return `${fd(s)} ${pad(d.getHours())
 const isStaff = () => STAFF.includes(ME?.role);
 const isAdmin = () => ME?.role === 'admin';
 const cName = (id) => S.cats?.find((c) => c.id === id)?.name || '—';
-const uName = (id) => S.users?.find((u) => u.id === id)?.name || (id === ME?.id ? ME.name : '—');
+// 作業者は他の人の名前を見られない（DBの権限）。見えない人は回答者・管理者なので「回答者」と表示
+const uName = (id) => S.users?.find((u) => u.id === id)?.name || (id === ME?.id ? ME.name : '回答者');
 const badge = (t, c = 'gray') => `<span class="badge ${c}">${h(t)}</span>`;
 const view = () => $('#view');
 const EMERGENCY = '<div class="notice emergency" role="alert"><b>⚠ 緊急の異常はアプリに投稿しないでください</b><br>設備をただちに止めて、上長へ報告してください。このアプリは急ぎでない「わからないこと」の共有用です。</div>';
@@ -69,13 +70,25 @@ const CACHE_MS = 60 * 1000;
 const needReload = () => dirty || Date.now() - loadedAt > CACHE_MS;
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - loadedAt > 15000) dirty = true; });
 async function reload() {
-  const [cats, users, inq, ans, reads, atts, votes, fb] = await Promise.all([API.listCategories(), API.listUsers(), API.listInquiries(), API.listAnswers(), API.listReads(),
-    API.listAttachments(), API.listVotes(), API.listFeedback()]);
-  Object.assign(S, { cats, users, inq, ans, reads, atts, votes, fb });
+  const [cats, users, inq, ans, reads, atts, votes, fb, fbm] = await Promise.all([API.listCategories(), API.listUsers(), API.listInquiries(), API.listAnswers(), API.listReads(),
+    API.listAttachments(), API.listVotes(), API.listFeedback(), API.listFeedbackMessages()]);
+  Object.assign(S, { cats, users, inq, ans, reads, atts, votes, fb, fbm });
   loadedAt = Date.now(); dirty = false;
 }
 const voteN = (qid) => S.votes.filter((v) => v.inquiry_id === qid).length;
 const fbOf = (a) => S.fb.filter((f) => f.answer_id === a.id);
+// 「まだよくわからない」のやりとり：最初のコメント＋返信を時系列で
+const threadOf = (f) => [...(f.comment ? [{ author_id: f.user_id, body: f.comment, created_at: f.created_at }] : []), ...S.fbm.filter((m) => m.feedback_id === f.id)]
+  .sort((x, y) => new Date(x.created_at) - new Date(y.created_at));
+const lastBy = (f) => { const t = threadOf(f); return t.length ? t[t.length - 1].author_id : f.user_id; };
+// 回答者の返信待ち（最後の発言が本人）＝公開中の最新の回答に付いたもの
+const awaitingReply = () => S.inq.flatMap((q) => { const a = publicAns(q); return a ? fbOf(a).filter((f) => lastBy(f) === f.user_id).map((f) => ({ q, f })) : []; });
+// 自分あての返信（最後の発言が回答者で、まだ「理解しました」を押していない）
+const repliesForMe = () => S.inq.flatMap((q) => { const a = publicAns(q); return a && !hasRead(ME.id, a) ? fbOf(a).filter((f) => f.user_id === ME.id && lastBy(f) !== ME.id).map((f) => ({ q, f })) : []; });
+const threadHtml = (f, viewerIsOwner) => `<div class="thread">${threadOf(f).map((m) => {
+  const self = m.author_id === ME.id; const who = self ? 'あなた' : m.author_id === f.user_id ? uName(f.user_id) : S.users.some((u) => u.id === m.author_id) ? uName(m.author_id) + '（回答者）' : '回答者';
+  return `<div class="msg ${self ? 'me' : ''}"><div class="small muted">${h(who)}・${fdt(m.created_at)}</div><div class="pre">${h(m.body)}</div></div>`; }).join('') || '<p class="small muted">（コメントなし）</p>'}
+  <form class="reply" data-fid="${f.id}"><textarea name="body" rows="2" placeholder="${viewerIsOwner ? 'まだ分からないところや、追加で聞きたいこと' : 'この人への返信（本人にだけ届きます）'}"></textarea><button class="btn sm primary">${viewerIsOwner ? '送る' : '返信する'}</button></form></div>`;
 const photosOf = (qid, aid = null) => S.atts.filter((t) => t.inquiry_id === qid && (t.answer_id ?? null) === aid);
 
 // ---------- 写真 ----------
@@ -230,10 +243,11 @@ const qItem = (q, extra = '') => {
 };
 routes.home = async () => {
   const unreadAll = unreadForMe();
+  const replies = repliesForMe();
   const must = unreadAll.filter((q) => q.must_read), unread = unreadAll.filter((q) => !q.must_read);
   const mine = S.inq.filter((q) => q.user_id === ME.id).slice(0, 5);
   const open = S.inq.filter((q) => q.status === 'open');
-  const unclear = isStaff() ? S.inq.filter((q) => publicAns(q) && fbOf(publicAns(q)).length) : [];
+  const unclear = isStaff() ? awaitingReply() : [];
   const low = isStaff() ? S.inq.filter((q) => publicAns(q)).map((q) => { const a = publicAns(q); const t = targets(a); return { q, n: t.filter((u) => hasRead(u.id, a)).length, all: t.length }; }).filter((x) => x.n < x.all) : [];
   const waiting = isAdmin() ? S.users.filter(isPending).length : 0;
   view().innerHTML = `
@@ -241,7 +255,8 @@ routes.home = async () => {
   ${waiting ? `<a class="notice warn" style="display:block;text-decoration:none;color:inherit" href="#/users">👥 新規登録の<b>承認待ちが${waiting}人</b>います ›</a>` : ''}
   ${isStaff() ? `<div class="grid2"><a class="tile" href="#/qa" data-tab="open"><b>${open.length}<small>件</small></b><span>未回答の質問</span></a>
     <a class="tile" href="#/reads"><b>${low.length}<small>件</small></b><span>全員が理解済みでない回答</span></a>
-    <a class="tile" href="#/qa" data-tab="unclear"><b>${unclear.length}<small>件</small></b><span>「まだよくわからない」がある回答</span></a></div>` : ''}
+    <a class="tile" href="#/qa" data-tab="unclear"><b>${unclear.length}<small>件</small></b><span>「よくわからない」の返信待ち</span></a></div>` : ''}
+  ${replies.length ? `<section class="card must"><h3>💬 回答者から返信があります ${badge(replies.length + '件', 'ng')}</h3><div class="list">${replies.map(({ q }) => `<a class="li" href="#/q/${q.id}"><span>${h(q.body.length > 50 ? q.body.slice(0, 50) + '…' : q.body)}</span>${badge('返信あり', 'ng')}</a>`).join('')}</div></section>` : ''}
   ${must.length ? `<section class="card must"><h3>📌 全員必読 ${badge(must.length + '件', 'ng')}</h3><p class="small">大事な回答です。必ず読んで「理解しました」を押してください。</p><div class="list">${must.map((q) => qItem(q)).join('')}</div></section>` : ''}
   <section class="card"><h3>まだ読んでいない回答 ${unread.length ? badge(unread.length + '件', 'warn') : ''}</h3>
     ${unread.length ? `<p class="small muted">読んだら「理解しました」を押してください。</p><div class="list">${unread.map((q) => qItem(q)).join('')}</div>` : must.length ? '<p class="muted small">必読以外はすべて読みました</p>' : '<p class="ok-text">✓ すべて読みました</p>'}</section>
@@ -356,14 +371,15 @@ routes.q = async (id) => {
       <div class="small muted mt">回答：${h(uName(vis.author_id))}・${fdt(vis.created_at)}</div></div>
     ${!pub ? '<p class="small muted">非表示中のため、「理解しました」は押せません。</p>' : mine ? '<div class="notice gray">あなたが書いた回答です</div>'
       : `${read ? '<div class="notice ok">✓ 理解しました（記録済み）</div>' : '<button class="btn primary big" id="read">読んで理解しました</button>'}
-         ${myFb ? `<div class="notice warn small">「まだよくわからない」を送りました${myFb.comment ? `：${h(myFb.comment)}` : ''}<br>回答が更新されたら、もう一度読んでください。</div>`
-           : !read ? '<button class="btn mt" id="unclear">🤔 まだよくわからない</button><p class="small muted">わかったつもりで終わらせず、わからなければ遠慮なく押してください。名前は回答者にだけ伝わります。</p>' : ''}`}`
+         ${myFb ? `<div class="card fbcard"><h3>🤔 回答者とのやりとり ${lastBy(myFb) !== ME.id ? badge('返信あり', 'ng') : badge('返信待ち', 'gray')}</h3>
+             <p class="small muted">あなたと回答者だけが見られます。分かったら上の「読んで理解しました」を押してください。</p>${threadHtml(myFb, true)}</div>`
+           : !read ? '<button class="btn mt" id="unclear">🤔 まだよくわからない</button><p class="small muted">わかったつもりで終わらせず、わからなければ遠慮なく押してください。書いた内容は回答者にだけ届き、返信がもらえます。</p>' : ''}`}`
     : cur?.kind === 'referral' ? `<div class="card"><h3>回答範囲外のご案内</h3><div class="pre">${h(cur.body)}</div>${gallery(aPhotos, urls)}<div class="small muted mt">${h(uName(cur.author_id))}・${fdt(cur.created_at)}</div></div>`
     : '<div class="notice gray">まだ回答はありません。回答されたらホームに表示されます。</div>'}
   ${isStaff() && pub ? `<div class="card"><h3>理解した人 ${done.length}／${tg.length}人</h3>
     <div class="bar" role="img" aria-label="${tg.length}人中${done.length}人"><span style="width:${tg.length ? done.length * 100 / tg.length : 0}%"></span></div>
     ${notYet.length ? `<p class="small"><b>まだの人：</b>${notYet.map((u) => h(u.name)).join('、')}</p>` : '<p class="ok-text small">全員が理解済みです</p>'}
-    ${fbOf(pub).length ? `<h3 class="mt">🤔 まだよくわからない ${fbOf(pub).length}人</h3>${fbOf(pub).map((f) => `<div class="note small"><b>${h(uName(f.user_id))}</b>　${f.comment ? h(f.comment) : '<span class="muted">（コメントなし）</span>'}</div>`).join('')}
+    ${fbOf(pub).length ? `<h3 class="mt">🤔 まだよくわからない ${fbOf(pub).length}人</h3>${fbOf(pub).map((f) => `<details class="fbitem" ${lastBy(f) === f.user_id ? 'open' : ''}><summary><b>${h(uName(f.user_id))}</b> ${hasRead(f.user_id, pub) ? badge('理解済み', 'ok') : lastBy(f) === f.user_id ? badge('返信待ち', 'ng') : badge('返信済み', 'gray')}</summary>${threadHtml(f, false)}</details>`).join('')}
       <p class="small muted">回答を書き足して公開し直すと、全員にもう一度読んでもらえます。</p>` : ''}</div>` : ''}
   ${isStaff() ? `<form class="card" id="af"><h3>${cur ? '回答を修正・やり直す' : '回答する'}</h3>
     ${pub ? '<p class="small warn-text">修正すると新しい版になり、全員にもう一度「理解しました」を押してもらいます。</p>' : ''}
@@ -402,10 +418,16 @@ routes.q = async (id) => {
     if (await run(() => API.setInquiryFlags(q.id, { must_read: on }), on ? '全員必読にしました' : '必読を外しました')) render();
   };
   if ($('#vote')) $('#vote').onclick = async () => { if (await run(() => API.toggleVote(q.id), voted ? '取り消しました' : '「同じく知りたい」を押しました')) render(); };
+  $$('form.reply').forEach((f) => f.onsubmit = async (e) => {
+    e.preventDefault(); const body = f.body.value;
+    if (!body.trim()) return toast('内容を入力してください', 'ng');
+    if (await run(() => API.sendFeedbackMessage(Number(f.dataset.fid), body), '送りました')) render();
+  });
   if ($('#read')) $('#read').onclick = async () => { if (await run(() => API.markRead(pub.id), '理解しました、を記録しました')) render(); };
   if ($('#unclear')) $('#unclear').onclick = async () => {
-    const c = await askText('まだよくわからない', 'どこがわからないか（任意）', '送信する', '例：「原因を確認」は誰がするのか');
+    const c = await askText('まだよくわからない', 'どこがわからないか、一言書いてください', '送信する', '例：「原因を確認」は誰がするのか');
     if (c === null) return;
+    if (!c.trim()) { toast('どこがわからないか一言書いてください（回答者が返信しやすくなります）', 'ng'); return; }
     if (await run(() => API.sendFeedback(pub.id, c), '回答者に伝えました')) render();
   };
   if ($('#af')) {
@@ -584,9 +606,11 @@ routes.export = async () => {
       ws2['!cols'] = [{ wch: 12 }, { wch: 12 }, { wch: 8 }, { wch: 6 }, ...pubs.map(() => ({ wch: 14 }))];
       X.utils.book_append_sheet(wb, ws2, '理解状況');
       const rows3 = S.fb.map((f) => { const a = S.ans.find((x) => x.id === f.answer_id); const q = a && S.inq.find((x) => x.id === a.inquiry_id);
-        return { '質問No.': q?.id ?? '', '質問': q?.body ?? '', '回答の版': a?.version ?? '', '名前': uName(f.user_id), 'わからないところ': f.comment || '', '日時': fdt(f.created_at) }; });
+        return { '質問No.': q?.id ?? '', '質問': q?.body ?? '', '回答の版': a?.version ?? '', '名前': uName(f.user_id), 'わからないところ': f.comment || '', '日時': fdt(f.created_at),
+          'やりとり': S.fbm.filter((m) => m.feedback_id === f.id).map((m) => `[${fdt(m.created_at)} ${uName(m.author_id)}] ${m.body}`).join('\n'),
+          '理解しました': a && hasRead(f.user_id, a) ? '○' : '' }; });
       const ws3 = X.utils.json_to_sheet(rows3.length ? rows3 : [{ '質問No.': '', '質問': '（まだありません）' }]);
-      ws3['!cols'] = [8, 50, 8, 12, 50, 16].map((w) => ({ wch: w }));
+      ws3['!cols'] = [8, 50, 8, 12, 50, 16, 60, 10].map((w) => ({ wch: w }));
       X.utils.book_append_sheet(wb, ws3, 'まだよくわからない');
       const d = new Date(); const name = `現場教育ナビ_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.xlsx`;
       X.writeFile(wb, name); return name;
